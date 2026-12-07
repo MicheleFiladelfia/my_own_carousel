@@ -11,6 +11,7 @@ in vec3 vColor;
 in vec3 vViewPos;
 in vec3 vNormal;
 in vec2 vTexCoord;
+in vec3 vSunShadowCoord;
 
 out vec4 color;
 
@@ -22,6 +23,7 @@ uniform int uLightingEnabled;  // 1 = lit, 0 = unlit (lines/debug)
 uniform sampler2D uTexture;
 uniform int uUseTexture;
 uniform vec3 uEmissive;
+uniform sampler2DShadow uSunShadowMap;
 
 // Street lamps
 uniform int uNumLamps;
@@ -67,8 +69,13 @@ vec3 computeSunLight(vec3 N, vec3 V, vec3 baseColor) {
         spec = pow(max(dot(N, H), 0.0), SHININESS);
     }
 
-    vec3 diffuse = baseColor * (AMBIENT_STRENGTH + diff * uSunIntensity * (1.0 - AMBIENT_STRENGTH));
-    vec3 specular = vec3(1.0) * spec * uSpecularStrength * uSunIntensity;
+    float visibility = 1.0;
+    if (uSunIntensity > 0.0 && diff > 0.0 && vSunShadowCoord.z <= 1.0) {
+        float bias = max(0.005 * (1.0 - diff), 0.0005);
+        visibility = texture(uSunShadowMap, vec3(vSunShadowCoord.xy, vSunShadowCoord.z - bias));
+    }
+    vec3 diffuse = baseColor * (AMBIENT_STRENGTH + visibility * diff * uSunIntensity * (1.0 - AMBIENT_STRENGTH));
+    vec3 specular = vec3(1.0) * visibility * spec * uSpecularStrength * uSunIntensity;
     return diffuse + specular;
 }
 

@@ -44,6 +44,7 @@
 #include "src/camera_input.h"
 #include "src/gltf_model.h"
 #include "src/scene_renderer.h"
+#include "src/shadow_map.h"
 
 int main(int /*argc*/, char ** /*argv*/) {
   srand(static_cast<unsigned int>(time(nullptr)));
@@ -57,9 +58,10 @@ int main(int /*argc*/, char ** /*argv*/) {
   }
 
   // Init window, OpenGL, and camera
-  GLFWwindow *window = init_window_and_camera(800, 800, "CarOusel");
+  GLFWwindow *window = init_window_and_camera(800, 800, "CarOusel - Trackball");
   if (!window)
     return -1;
+  get_camera_state().num_cameramen = static_cast<int>(r.cameramen().size());
 
   glEnable(GL_MULTISAMPLE);
   glEnable(GL_DEPTH_TEST);
@@ -76,10 +78,15 @@ int main(int /*argc*/, char ** /*argv*/) {
   SunRay sun_ray;
   sun_ray.create();
 
-  // Load shader
+  // Load shaders and sun shadow map
   shader basic_shader;
+  shader shadow_shader;
   basic_shader.create_program("shaders/basic.vert", "shaders/basic.frag");
+  shadow_shader.create_program("shaders/shadow.vert", "shaders/shadow.frag");
+  SunShadowMap sun_shadow_map;
+  sun_shadow_map.create();
   glUseProgram(basic_shader.program);
+  glUniform1i(basic_shader["uSunShadowMap"], 2);
 
   // Load 3D models
   std::vector<std::string> car_files = {
@@ -126,53 +133,89 @@ int main(int /*argc*/, char ** /*argv*/) {
   matrix_stack stack;
   int seed = rand();
 
-  while (!glfwWindowShouldClose(window)) {
+  float s = 1.f / r.bbox().diagonal();
+  glm::mat4 world_norm = glm::scale(glm::mat4(1.f), glm::vec3(s)) *
+                         glm::translate(glm::mat4(1.f), -r.bbox().center());
+
+  auto draw_scene = [&](shader &sh, const glm::mat4 &view, int skip_cm) {
     srand(seed);
+    draw_terrain(sh, view, stack.m(), r_terrain, grass_tex);
+    draw_cars(sh, view, stack, r, car_models);
+    draw_cameramen(sh, view, stack, r, cameraman_model, skip_cm);
+    draw_track(sh, view, stack.m(), r_track, asphalt_tex);
+    draw_trees(sh, view, stack, r, trees_models);
+    draw_lamps(sh, view, stack, r, lamp_model);
+  };
+
+  while (!glfwWindowShouldClose(window)) {
     auto &cam = get_camera_state();
     r.update();
+
+    glm::mat4 sun_light_matrix = compute_sun_light_matrix(r.sunlight_direction());
+
+    // 1. Sun shadow pass (normalized world space, without trackball)
+    sun_shadow_map.begin_depth_pass();
+    glUseProgram(shadow_shader.program);
+    glUniformMatrix4fv(shadow_shader["uLightSpaceMatrix"], 1, GL_FALSE, &sun_light_matrix[0][0]);
+    stack.load_identity();
+    stack.push();
+    stack.mult(world_norm);
+    draw_scene(shadow_shader, glm::mat4(1.f), -1);
+    stack.pop();
+    sun_shadow_map.end_depth_pass(window);
+
+    // 2. Main render pass
+    glUseProgram(basic_shader.program);
 
     glm::vec3 sky = get_sky_color(-r.sunlight_direction().y);
     glClearColor(sky.r, sky.g, sky.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+    bool is_cameraman = (cam.active_view > 0 &&
+                         cam.active_view <= static_cast<int>(r.cameramen().size()));
+    int active_cm = is_cameraman ? (cam.active_view - 1) : -1;
+
+    glm::mat4 tb_mat = is_cameraman ? glm::mat4(1.f) : cam.tb.matrix();
+    glm::mat4 sun_matrix_main = sun_light_matrix * glm::inverse(tb_mat);
+    glm::mat4 active_view = is_cameraman
+        ? cameraman_view_matrix(r.cameramen()[active_cm].frame, world_norm)
+        : cam.view;
+
     glUniformMatrix4fv(basic_shader["uProj"], 1, GL_FALSE, &cam.proj[0][0]);
-    glUniformMatrix4fv(basic_shader["uView"], 1, GL_FALSE, &cam.view[0][0]);
+    glUniformMatrix4fv(basic_shader["uView"], 1, GL_FALSE, &active_view[0][0]);
+    glUniformMatrix4fv(basic_shader["uSunLightSpaceMatrix"], 1, GL_FALSE, &sun_matrix_main[0][0]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, sun_shadow_map.depth_texture);
 
     // Sun direction and intensity in View Space
-    glm::vec3 rotated_sun = glm::mat3(cam.tb[cam.curr_tb].matrix()) * r.sunlight_direction();
-    glm::vec3 sun_dir_view = glm::mat3(cam.view) * (-rotated_sun);
+    glm::vec3 sun_dir_view = glm::mat3(active_view * tb_mat) * (-r.sunlight_direction());
     float sun_intensity = glm::clamp(-r.sunlight_direction().y * 4.0f, 0.0f, 1.0f);
     glUniform3fv(basic_shader["uSunDirView"], 1, &sun_dir_view[0]);
     glUniform1f(basic_shader["uSunIntensity"], sun_intensity);
 
     stack.load_identity();
     stack.push();
-    stack.mult(cam.tb[cam.curr_tb].matrix());
+    stack.mult(tb_mat);
 
-    // Debug axes and sun ray
-    update_model_and_normal(basic_shader, cam.view, stack.m());
-    glUniform3f(basic_shader["uColor"], -1.f, 0.6f, 0.f);
-    glUniform1i(basic_shader["uLightingEnabled"], 0);
-    fram.bind();
-    glDrawArrays(GL_LINES, 0, 6);
+    // Debug axes and sun ray (only in trackball view)
+    if (!is_cameraman) {
+      update_model_and_normal(basic_shader, active_view, stack.m());
+      glUniform3f(basic_shader["uColor"], -1.f, 0.6f, 0.f);
+      glUniform1i(basic_shader["uLightingEnabled"], 0);
+      fram.bind();
+      glDrawArrays(GL_LINES, 0, 6);
 
-    glUniform3f(basic_shader["uColor"], 0.f, 0.f, 1.f);
-    sun_ray.draw(r.sunlight_direction());
+      glUniform3f(basic_shader["uColor"], 0.f, 0.f, 1.f);
+      sun_ray.draw(r.sunlight_direction());
+    }
 
     // Normalize world scale and center
-    float s = 1.f / r.bbox().diagonal();
-    stack.mult(glm::scale(glm::mat4(1.f), glm::vec3(s)));
-    stack.mult(glm::translate(glm::mat4(1.f), -r.bbox().center()));
+    stack.mult(world_norm);
 
     // Upload lamp lights and car headlights, then draw scene
-    upload_lamp_lights(basic_shader, r, lamp_model, cam.view, stack.m());
-    upload_headlights(basic_shader, r, cam.view, stack.m());
-    draw_terrain(basic_shader, cam.view, stack.m(), r_terrain, grass_tex);
-    draw_cars(basic_shader, cam.view, stack, r, car_models);
-    draw_cameramen(basic_shader, cam.view, stack, r, cameraman_model);
-    draw_track(basic_shader, cam.view, stack.m(), r_track, asphalt_tex);
-    draw_trees(basic_shader, cam.view, stack, r, trees_models);
-    draw_lamps(basic_shader, cam.view, stack, r, lamp_model);
+    upload_lamp_lights(basic_shader, r, lamp_model, active_view, stack.m());
+    upload_headlights(basic_shader, r, active_view, stack.m());
+    draw_scene(basic_shader, active_view, active_cm);
 
     stack.pop();
     glfwSwapBuffers(window);

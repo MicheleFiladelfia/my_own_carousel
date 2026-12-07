@@ -9,21 +9,25 @@ out vec3 vColor;
 out vec3 vViewPos;
 out vec3 vNormal;
 out vec2 vTexCoord;
+out vec3 vSunShadowCoord;
 
 uniform mat4 uProj;
 uniform mat4 uView;
 uniform mat4 uModel;
 uniform mat3 uNormalMatrix; // invTransp(ModelView)
+uniform mat4 uSunLightSpaceMatrix;
 uniform int uUseVertexUV;
 uniform float uTexScale;
 
 void main(void) {
-    vec4 viewPos = uView * uModel * vec4(aPosition, 1.0);
+    vec4 worldPos = uModel * vec4(aPosition, 1.0);
+    vec4 viewPos = uView * worldPos;
 
     vColor = aColor;
     vViewPos = viewPos.xyz;
     vNormal = uNormalMatrix * aNormal;
     vTexCoord = (uUseVertexUV == 1) ? aTexCoord : (aPosition.xz * uTexScale);
+    vSunShadowCoord = (uSunLightSpaceMatrix * worldPos).xyz * 0.5 + 0.5;
 
     gl_Position = uProj * viewPos;
 }

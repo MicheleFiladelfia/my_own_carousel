@@ -181,14 +181,18 @@ inline void draw_lamps(shader &sh, const glm::mat4 &view,
 
 inline void draw_cameramen(shader &sh, const glm::mat4 &view,
                            matrix_stack &stack, const race &r,
-                           GltfModel &cameraman_model) {
+                           GltfModel &cameraman_model,
+                           int skip_index = -1) {
   glUniform1i(sh["uLightingEnabled"], 1);
   glUniform1f(sh["uSpecularStrength"], 0.35f);
 
   auto update_fn = [&](const glm::mat4 &m) { update_model_and_normal(sh, view, m); };
-  for (const auto &cm : r.cameramen()) {
+  const auto &cameramen = r.cameramen();
+  for (size_t i = 0; i < cameramen.size(); ++i) {
+    if (static_cast<int>(i) == skip_index)
+      continue;
     stack.push();
-    stack.mult(cm.frame);
+    stack.mult(cameramen[i].frame);
     stack.mult(glm::translate(glm::mat4(1.f), glm::vec3(0.f, 3.0f, 0.f)));
     draw_gltf_model(cameraman_model, sh, stack, update_fn, false);
     stack.pop();
